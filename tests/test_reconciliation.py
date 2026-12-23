@@ -5,6 +5,8 @@ from app.domain.reconciliation import (
     calculate_net_amount,
     calculate_payout_difference,
     calculate_total_net,
+    index_transactions,
+    find_transaction_issues,
 )
 
 
@@ -51,3 +53,104 @@ def test_calculate_total_net_cents_empty_list():
     result = calculate_total_net([])
 
     assert result == 0
+
+
+def test_index_transactions():
+    transactions = [Transaction("ch_1", 10000, 300), Transaction("ch_2", 6000, 180)]
+
+    result = index_transactions(transactions)
+
+    assert len(result) == 2
+    assert result["ch_1"] == transactions[0]
+
+
+def test_identical_duplicate():
+    transactions = [Transaction("ch_1", 10000, 300), Transaction("ch_1", 10000, 300)]
+
+    result = index_transactions(transactions)
+
+    assert len(result) == 1
+
+
+def test_conflicting_duplicate():
+    transactions = [Transaction("ch_1", 10000, 300), Transaction("ch_1", 9000, 300)]
+
+    with pytest.raises(ValueError):
+        index_transactions(transactions)
+
+
+def test_matching_transactions():
+    books = [Transaction("ch_1", 10000, 300)]
+
+    providers = [Transaction("ch_1", 10000, 300)]
+
+    result = find_transaction_issues(books, providers)
+
+    assert result == []
+
+
+def test_missing_in_provider():
+    books = [Transaction("ch_1", 10000, 300)]
+
+    providers = []
+
+    result = find_transaction_issues(books, providers)
+
+    assert len(result) == 1
+    assert result[0].entry_id == "ch_1"
+    assert result[0].reason == "missing_in_provider"
+    assert result[0].book_transaction == books[0]
+    assert result[0].provider_transaction is None
+
+
+def test_missing_in_books():
+    books = []
+
+    providers = [Transaction("ch_1", 10000, 300)]
+
+    result = find_transaction_issues(books, providers)
+
+    assert len(result) == 1
+    assert result[0].entry_id == "ch_1"
+    assert result[0].reason == "missing_in_books"
+    assert result[0].book_transaction is None
+    assert result[0].provider_transaction == providers[0]
+
+
+def test_gross_mismatch():
+    books = [Transaction("ch_1", 10000, 300)]
+
+    providers = [Transaction("ch_1", 11000, 300)]
+
+    result = find_transaction_issues(books, providers)
+
+    assert len(result) == 1
+    assert result[0].entry_id == "ch_1"
+    assert result[0].reason == "gross_mismatch"
+    assert result[0].book_transaction == books[0]
+    assert result[0].provider_transaction == providers[0]
+
+
+def test_fee_mismatch():
+    books = [Transaction("ch_1", 10000, 200)]
+
+    providers = [Transaction("ch_1", 10000, 300)]
+
+    result = find_transaction_issues(books, providers)
+
+    assert len(result) == 1
+    assert result[0].entry_id == "ch_1"
+    assert result[0].reason == "fee_mismatch"
+    assert result[0].book_transaction == books[0]
+    assert result[0].provider_transaction == providers[0]
+
+
+def test_gross_and_fee_mismatch():
+    books = [Transaction("ch_1", 10000, 200)]
+
+    providers = [Transaction("ch_1", 11000, 300)]
+
+    result = find_transaction_issues(books, providers)
+
+    assert len(result) == 2
+    assert {issue.reason for issue in result} == {"gross_mismatch", "fee_mismatch"}
