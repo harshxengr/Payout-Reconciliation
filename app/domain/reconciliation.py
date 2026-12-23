@@ -1,4 +1,4 @@
-from app.domain.models import Transaction, ReconciliationIssue
+from app.domain.models import Transaction, ReconciliationIssue, ReconciliationReport
 
 
 def calculate_net_amount(gross_cents: int, fee_cents: int) -> int:
@@ -102,3 +102,34 @@ def find_transaction_issues(
                 )
 
     return issues
+
+
+def reconcile_payout(
+    books: list[Transaction], providers: list[Transaction], actual_payout_cents: int
+) -> ReconciliationReport:
+
+    unique_books = list(index_transactions(books).values())
+    unique_providers = list(index_transactions(providers).values())
+
+    books_net_cents = calculate_total_net(unique_books)
+    provider_net_cents = calculate_total_net(unique_providers)
+
+    transaction_issues = find_transaction_issues(unique_books, unique_providers)
+
+    payout_difference_cents = calculate_payout_difference(
+        expected_cents=provider_net_cents, actual_cents=actual_payout_cents
+    )
+
+    if not transaction_issues and payout_difference_cents == 0:
+        status = "reconciled"
+    else:
+        status = "unreconciled"
+
+    return ReconciliationReport(
+        books_net_cents=books_net_cents,
+        provider_net_cents=provider_net_cents,
+        actual_payout_cents=actual_payout_cents,
+        payout_difference_cents=payout_difference_cents,
+        transaction_issues=transaction_issues,
+        status=status,
+    )

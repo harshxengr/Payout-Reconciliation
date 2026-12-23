@@ -7,6 +7,7 @@ from app.domain.reconciliation import (
     calculate_total_net,
     index_transactions,
     find_transaction_issues,
+    reconcile_payout,
 )
 
 
@@ -154,3 +155,44 @@ def test_gross_and_fee_mismatch():
 
     assert len(result) == 2
     assert {issue.reason for issue in result} == {"gross_mismatch", "fee_mismatch"}
+
+
+def test_successful_reconciliation():
+    books = [Transaction("ch_1", 10000, 300)]
+
+    providers = [Transaction("ch_1", 10000, 300)]
+
+    result = reconcile_payout(
+        books=books, providers=providers, actual_payout_cents=9700
+    )
+
+    assert result.books_net_cents == 9700
+    assert result.provider_net_cents == 9700
+    assert result.actual_payout_cents == 9700
+    assert result.payout_difference_cents == 0
+    assert result.transaction_issues == []
+    assert result.status == "reconciled"
+
+
+def test_bank_payout_mismatch():
+    books = [Transaction("ch_1", 10000, 300)]
+    providers = [Transaction("ch_1", 10000, 300)]
+
+    result = reconcile_payout(books, providers, 9600)
+
+    assert result.payout_difference_cents == -100
+    assert result.transaction_issues == []
+    assert result.status == "unreconciled"
+
+def test_transaction_mismatch_with_correct_payout():
+    books = [Transaction("ch_1", 10000, 300)]
+    providers = [Transaction("ch_1", 9000, 300)]
+
+    result = reconcile_payout(books, providers, 8700)
+
+    assert result.books_net_cents == 9700
+    assert result.provider_net_cents == 8700
+    assert result.payout_difference_cents == 0
+    assert len(result.transaction_issues) == 1
+    assert result.status == "unreconciled"
+
