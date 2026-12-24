@@ -184,6 +184,7 @@ def test_bank_payout_mismatch():
     assert result.transaction_issues == []
     assert result.status == "unreconciled"
 
+
 def test_transaction_mismatch_with_correct_payout():
     books = [Transaction("ch_1", 10000, 300)]
     providers = [Transaction("ch_1", 9000, 300)]
@@ -196,3 +197,152 @@ def test_transaction_mismatch_with_correct_payout():
     assert len(result.transaction_issues) == 1
     assert result.status == "unreconciled"
 
+
+def test_transaction_and_payout_mismatch():
+    books = [Transaction("ch_1", 10000, 300)]
+    providers = [Transaction("ch_1", 9000, 300)]
+
+    result = reconcile_payout(books, providers, 8600)
+
+    assert result.books_net_cents == 9700
+    assert result.provider_net_cents == 8700
+    assert result.payout_difference_cents == -100
+    assert len(result.transaction_issues) == 1
+    assert result.status == "unreconciled"
+
+
+def test_identical_duplicate_transactions():
+    books = [
+        Transaction("ch_1", 10000, 300),
+        Transaction("ch_1", 10000, 300),
+    ]
+
+    providers = [
+        Transaction("ch_1", 10000, 300),
+        Transaction("ch_1", 10000, 300),
+    ]
+
+    result = reconcile_payout(books, providers, 9700)
+
+    assert result.books_net_cents == 9700
+    assert result.provider_net_cents == 9700
+    assert result.payout_difference_cents == 0
+    assert result.transaction_issues == []
+    assert result.status == "reconciled"
+
+
+@pytest.mark.parametrize("side", ["books", "providers"])
+def test_conflicting_duplicate_transactions(side):
+    books = [Transaction("ch_1", 10000, 300)]
+    providers = [Transaction("ch_1", 10000, 300)]
+
+    if side == "books":
+        books.append(Transaction("ch_1", 9000, 300))
+    else:
+        providers.append(Transaction("ch_1", 9000, 300))
+
+    with pytest.raises(ValueError):
+        reconcile_payout(books, providers, 9700)
+
+
+def test_empty_transaction_lists():
+    result = reconcile_payout([], [], 0)
+
+    assert result.books_net_cents == 0
+    assert result.provider_net_cents == 0
+    assert result.actual_payout_cents == 0
+    assert result.payout_difference_cents == 0
+    assert result.transaction_issues == []
+    assert result.status == "reconciled"
+
+
+def test_reconciliation_missing_in_provider():
+    books = [Transaction("ch_1", 10000, 300)]
+    providers = []
+
+    result = reconcile_payout(books, providers, 0)
+
+    assert result.books_net_cents == 9700
+    assert result.provider_net_cents == 0
+    assert result.payout_difference_cents == 0
+    assert len(result.transaction_issues) == 1
+    assert result.transaction_issues[0].entry_id == "ch_1"
+    assert result.transaction_issues[0].reason == "missing_in_provider"
+    assert result.status == "unreconciled"
+
+
+def test_reconciliation_missing_in_books():
+    books = []
+    providers = [Transaction("ch_1", 10000, 300)]
+
+    result = reconcile_payout(books, providers, 9700)
+
+    assert result.books_net_cents == 0
+    assert result.provider_net_cents == 9700
+    assert result.payout_difference_cents == 0
+    assert len(result.transaction_issues) == 1
+    assert result.transaction_issues[0].entry_id == "ch_1"
+    assert result.transaction_issues[0].reason == "missing_in_books"
+    assert result.status == "unreconciled"
+
+
+def test_reconciliation_fee_mismatch():
+    books = [Transaction("ch_1", 10000, 300)]
+    providers = [Transaction("ch_1", 10000, 500)]
+
+    result = reconcile_payout(books, providers, 9500)
+
+    assert result.books_net_cents == 9700
+    assert result.provider_net_cents == 9500
+    assert result.payout_difference_cents == 0
+    assert len(result.transaction_issues) == 1
+    assert result.transaction_issues[0].reason == "fee_mismatch"
+    assert result.status == "unreconciled"
+
+
+def test_reconciliation_gross_and_fee_mismatch():
+    books = [Transaction("ch_1", 10000, 300)]
+    providers = [Transaction("ch_1", 9000, 500)]
+
+    result = reconcile_payout(books, providers, 8500)
+
+    assert result.books_net_cents == 9700
+    assert result.provider_net_cents == 8500
+    assert result.payout_difference_cents == 0
+    assert len(result.transaction_issues) == 2
+
+    reasons = {issue.reason for issue in result.transaction_issues}
+
+    assert reasons == {"gross_mismatch", "fee_mismatch"}
+    assert result.status == "unreconciled"
+
+
+def test_bank_payout_overpayment():
+    books = [Transaction("ch_1", 10000, 300)]
+    providers = [Transaction("ch_1", 10000, 300)]
+
+    result = reconcile_payout(books, providers, 9800)
+
+    assert result.payout_difference_cents == 100
+    assert result.transaction_issues == []
+    assert result.status == "unreconciled"
+
+
+def test_multiple_transactions_reconciliation():
+    books = [
+        Transaction("ch_1", 10000, 300),
+        Transaction("ch_2", 5000, 150),
+    ]
+
+    providers = [
+        Transaction("ch_2", 5000, 150),
+        Transaction("ch_1", 10000, 300),
+    ]
+
+    result = reconcile_payout(books, providers, 14550)
+
+    assert result.books_net_cents == 14550
+    assert result.provider_net_cents == 14550
+    assert result.payout_difference_cents == 0
+    assert result.transaction_issues == []
+    assert result.status == "reconciled"
