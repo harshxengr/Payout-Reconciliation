@@ -1,0 +1,11 @@
+                                       Table "public.merchants"
+   Column   |           Type           | Collation | Nullable |                Default                
+------------+--------------------------+-----------+----------+---------------------------------------
+ id         | integer                  |           | not null | nextval('merchants_id_seq'::regclass)
+ name       | character varying(255)   |           | not null | 
+ created_at | timestamp with time zone |           | not null | now()
+Indexes:
+    "merchants_pkey" PRIMARY KEY, btree (id)
+Referenced by:
+    TABLE "payouts" CONSTRAINT "payouts_merchant_id_fkey" FOREIGN KEY (merchant_id) REFERENCES merchants(id)
+
