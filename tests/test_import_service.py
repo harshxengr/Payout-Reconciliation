@@ -1,15 +1,28 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import pytest
 from sqlalchemy import create_engine, delete, func, select, text
+from sqlalchemy.exc import DataError
 from sqlalchemy.orm import sessionmaker
 
 from app.db.connection import database_url
-from app.db.models import Merchant, Payout, TransactionEntry, TransactionImport
+from app.db.models import (
+    Merchant,
+    Payout,
+    ReconciliationIssueRecord,
+    ReconciliationReportRecord,
+    TransactionEntry,
+    TransactionImport,
+)
+from app.domain.models import Transaction
 from app.ingestion.exceptions import CSVValidationError
 from app.services import import_service
-
-from sqlalchemy.exc import DataError
-from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from app.services.reconciliation_service import (
+    get_latest_imported_transactions,
+    get_reconciliation_report,
+    reconcile_imported_payout,
+)
 
 
 @pytest.fixture(scope="session")
@@ -59,6 +72,22 @@ def test_payout(test_session_factory, monkeypatch):
 
     finally:
         with test_session_factory.begin() as session:
+            session.execute(
+                delete(ReconciliationIssueRecord).where(
+                    ReconciliationIssueRecord.report_id.in_(
+                        select(ReconciliationReportRecord.id).where(
+                            ReconciliationReportRecord.payout_id == payout_id
+                        )
+                    )
+                )
+            )
+
+            session.execute(
+                delete(ReconciliationReportRecord).where(
+                    ReconciliationReportRecord.payout_id == payout_id
+                )
+            )
+
             session.execute(
                 delete(TransactionEntry).where(
                     TransactionEntry.import_id.in_(
@@ -207,3 +236,259 @@ def test_concurrent_duplicate_import(tmp_path, test_payout, test_session_factory
         assert count == 1
 
 
+def test_get_latest_imported_transactions(tmp_path, test_payout, test_session_factory):
+    # First import: version 1
+    file_path = create_csv(tmp_path, "ch_1,10000,300\n")
+    import_service.import_transactions(test_payout, "books", file_path)
+
+    # Second import: version 2
+    file_path = create_csv(tmp_path, "ch_1,11000,300\n")
+    import_service.import_transactions(test_payout, "books", file_path)
+
+    # Retrieve transactions from the latest import
+    with test_session_factory() as session:
+        transactions = get_latest_imported_transactions(
+            session,
+            payout_id=test_payout,
+            source="books",
+        )
+
+    assert transactions == [
+        Transaction(
+            entry_id="ch_1",
+            gross_cents=11000,
+            fee_cents=300,
+        )
+    ]
+
+
+def test_get_latest_imported_transactions_not_found(test_payout, test_session_factory):
+    with test_session_factory() as session:  # noqa: SIM117
+        with pytest.raises(LookupError, match="No completed books import"):
+            get_latest_imported_transactions(
+                session,
+                payout_id=test_payout,
+                source="books",
+            )
+
+
+def test_get_latest_imported_transactions_invalid_source(
+    test_payout, test_session_factory
+):
+    with test_session_factory() as session:  # noqa: SIM117
+        with pytest.raises(ValueError, match="Invalid import source"):
+            get_latest_imported_transactions(
+                session,
+                payout_id=test_payout,
+                source="invalid",
+            )
+
+
+def test_reconcile_imported_payout_success(tmp_path, test_payout, test_session_factory):
+    books_file = tmp_path / "books.csv"
+    provider_file = tmp_path / "provider.csv"
+
+    csv_content = "entry_id,gross_cents,fee_cents\nch_1,10000,300\nch_2,6000,180\n"
+
+    books_file.write_text(csv_content)
+    provider_file.write_text(csv_content)
+
+    import_service.import_transactions(test_payout, "books", books_file)
+
+    import_service.import_transactions(test_payout, "provider", provider_file)
+
+    with test_session_factory() as session:
+        report = reconcile_imported_payout(
+            session,
+            payout_id=test_payout,
+            actual_payout_cents=15520,
+        )
+
+    assert report.books_net_cents == 15520
+    assert report.provider_net_cents == 15520
+    assert report.payout_difference_cents == 0
+    assert report.transaction_issues == []
+    assert report.status == "reconciled"
+
+
+def test_reconcile_imported_payout_detects_fee_mismatch(
+    tmp_path, test_payout, test_session_factory
+):
+    books_file = tmp_path / "books.csv"
+    provider_file = tmp_path / "provider.csv"
+
+    books_file.write_text("entry_id,gross_cents,fee_cents\nch_1,10000,300\n")
+
+    provider_file.write_text("entry_id,gross_cents,fee_cents\nch_1,10000,350\n")
+
+    import_service.import_transactions(test_payout, "books", books_file)
+
+    import_service.import_transactions(test_payout, "provider", provider_file)
+
+    with test_session_factory() as session:
+        report = reconcile_imported_payout(
+            session,
+            payout_id=test_payout,
+            actual_payout_cents=9650,
+        )
+
+    assert report.payout_difference_cents == 0
+    assert len(report.transaction_issues) == 1
+    assert report.transaction_issues[0].reason == "fee_mismatch"
+    assert report.status == "unreconciled"
+
+
+def test_reconcile_imported_payout_missing_provider_import(
+    tmp_path, test_payout, test_session_factory
+):
+    books_file = tmp_path / "books.csv"
+
+    books_file.write_text("entry_id,gross_cents,fee_cents\nch_1,10000,300\n")
+
+    import_service.import_transactions(test_payout, "books", books_file)
+
+    with test_session_factory() as session:  # noqa: SIM117
+        with pytest.raises(LookupError, match="No completed provider import"):
+            reconcile_imported_payout(
+                session,
+                payout_id=test_payout,
+                actual_payout_cents=9700,
+            )
+
+
+def test_reconciliation_report_is_persisted(
+    tmp_path, test_payout, test_session_factory
+):
+    books_file = create_csv(tmp_path, "ch_1,10000,300\n")
+
+    provider_file = tmp_path / "provider.csv"
+    provider_file.write_text("entry_id,gross_cents,fee_cents\nch_1,10000,300\n")
+
+    import_service.import_transactions(test_payout, "books", books_file)
+
+    import_service.import_transactions(test_payout, "provider", provider_file)
+
+    with test_session_factory.begin() as session:
+        report = reconcile_imported_payout(
+            session,
+            payout_id=test_payout,
+            actual_payout_cents=9700,
+        )
+
+        assert report.status == "reconciled"
+
+    with test_session_factory() as session:
+        saved_report = session.scalar(
+            select(ReconciliationReportRecord).where(
+                ReconciliationReportRecord.payout_id == test_payout
+            )
+        )
+
+        assert saved_report is not None
+        assert saved_report.books_net_cents == 9700
+        assert saved_report.provider_net_cents == 9700
+        assert saved_report.status == "reconciled"
+
+
+def test_reconciliation_issues_are_persisted(
+    tmp_path, test_payout, test_session_factory
+):
+    books_file = create_csv(tmp_path, "ch_1,10000,300\n")
+
+    provider_file = tmp_path / "provider.csv"
+    provider_file.write_text("entry_id,gross_cents,fee_cents\nch_1,10000,350\n")
+
+    import_service.import_transactions(test_payout, "books", books_file)
+
+    import_service.import_transactions(test_payout, "provider", provider_file)
+
+    with test_session_factory.begin() as session:
+        report = reconcile_imported_payout(
+            session,
+            payout_id=test_payout,
+            actual_payout_cents=9650,
+        )
+
+        assert report.status == "unreconciled"
+
+    with test_session_factory() as session:
+        saved_report = session.scalar(
+            select(ReconciliationReportRecord).where(
+                ReconciliationReportRecord.payout_id == test_payout
+            )
+        )
+
+        saved_issues = session.scalars(
+            select(ReconciliationIssueRecord).where(
+                ReconciliationIssueRecord.report_id == saved_report.id
+            )
+        ).all()
+
+        assert len(saved_issues) == 1
+
+        issue = saved_issues[0]
+
+        assert issue.entry_id == "ch_1"
+        assert issue.reason == "fee_mismatch"
+        assert issue.book_entry_id is not None
+        assert issue.provider_entry_id is not None
+
+
+def test_get_saved_reconciliation_report(tmp_path, test_payout, test_session_factory):
+    books_file = create_csv(tmp_path, "ch_1,10000,300\n")
+
+    provider_file = tmp_path / "provider.csv"
+    provider_file.write_text("entry_id,gross_cents,fee_cents\nch_1,10000,350\n")
+
+    import_service.import_transactions(test_payout, "books", books_file)
+
+    import_service.import_transactions(test_payout, "provider", provider_file)
+
+    # Create and commit the report
+    with test_session_factory.begin() as session:
+        reconcile_imported_payout(
+            session,
+            payout_id=test_payout,
+            actual_payout_cents=9650,
+        )
+
+    # Find the saved report
+    with test_session_factory() as session:
+        report_id = session.scalar(
+            select(ReconciliationReportRecord.id).where(
+                ReconciliationReportRecord.payout_id == test_payout
+            )
+        )
+
+        saved = get_reconciliation_report(
+            session,
+            report_id=report_id,
+        )
+
+    assert saved.payout_id == test_payout
+    assert saved.report.status == "unreconciled"
+    assert saved.report.books_net_cents == 9700
+    assert saved.report.provider_net_cents == 9650
+
+    assert len(saved.report.transaction_issues) == 1
+
+    issue = saved.report.transaction_issues[0]
+
+    assert issue.entry_id == "ch_1"
+    assert issue.reason == "fee_mismatch"
+    assert issue.book_transaction.fee_cents == 300
+    assert issue.provider_transaction.fee_cents == 350
+
+
+def test_get_nonexistent_reconciliation_report(
+    test_session_factory,
+):
+    with test_session_factory() as session:  # noqa: SIM117
+        with pytest.raises(
+            LookupError,
+            match="Reconciliation report 999999 not found",
+        ):
+            get_reconciliation_report(
+                session,
+                report_id=999999,
+            )

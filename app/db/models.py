@@ -108,3 +108,86 @@ class TransactionEntry(Base):
     gross_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
     fee_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+
+class ReconciliationReportRecord(Base):
+    __tablename__ = "reconciliation_reports"
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('reconciled', 'unreconciled')",
+            name="ck_reconciliation_report_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    payout_id: Mapped[int] = mapped_column(
+        ForeignKey("payouts.id"), nullable=False
+    )
+
+    books_import_id: Mapped[int] = mapped_column(
+        ForeignKey("imports.id"), nullable=False
+    )
+
+    provider_import_id: Mapped[int] = mapped_column(
+        ForeignKey("imports.id"), nullable=False
+    )
+
+    books_net_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+    provider_net_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+    actual_payout_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+    payout_difference_cents: Mapped[int] = mapped_column(
+        BigInteger, nullable=False
+    )
+
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class ReconciliationIssueRecord(Base):
+    __tablename__ = "reconciliation_issues"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "report_id",
+            "entry_id",
+            "reason",
+            name="uq_report_entry_issue",
+        ),
+        CheckConstraint(
+            "reason IN ('missing_in_provider', 'missing_in_books', "
+            "'gross_mismatch', 'fee_mismatch')",
+            name="ck_reconciliation_issue_reason",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    report_id: Mapped[int] = mapped_column(
+        ForeignKey("reconciliation_reports.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+
+    entry_id: Mapped[str] = mapped_column(String(255), nullable=False)
+
+    reason: Mapped[str] = mapped_column(String(30), nullable=False)
+
+    book_entry_id: Mapped[int | None] = mapped_column(
+        ForeignKey("transaction_entries.id"),
+        nullable=True,
+    )
+
+    provider_entry_id: Mapped[int | None] = mapped_column(
+        ForeignKey("transaction_entries.id"),
+        nullable=True,
+    )
+
+

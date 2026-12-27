@@ -2,3 +2,6 @@ SQLAlchemy>=2,<3
 psycopg[binary]>=3,<4
 alembic
 python-dotenv
+fastapi
+uvicorn[standard]
+python-multipart
