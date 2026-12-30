@@ -4,6 +4,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.api.routes.imports import router as imports_router
+from app.api.routes.reconciliation import router as reconciliation_router
 from app.db.session import get_db
 
 app = FastAPI(
@@ -13,6 +14,7 @@ app = FastAPI(
 )
 
 app.include_router(imports_router)
+app.include_router(reconciliation_router)
 
 
 @app.get("/health")

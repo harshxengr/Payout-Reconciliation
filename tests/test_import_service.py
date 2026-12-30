@@ -2,14 +2,10 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
-from sqlalchemy import create_engine, delete, func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.exc import DataError
-from sqlalchemy.orm import sessionmaker
 
-from app.db.connection import database_url
 from app.db.models import (
-    Merchant,
-    Payout,
     ReconciliationIssueRecord,
     ReconciliationReportRecord,
     TransactionEntry,
@@ -23,90 +19,6 @@ from app.services.reconciliation_service import (
     get_reconciliation_report,
     reconcile_imported_payout,
 )
-
-
-@pytest.fixture(scope="session")
-def test_session_factory():
-
-    test_url = database_url.set(database="reconciliation_test_db")
-
-    test_engine = create_engine(test_url)
-
-    try:
-        with test_engine.connect() as connection:
-            database_name = connection.scalar(text("SELECT current_database()"))
-
-            assert database_name == "reconciliation_test_db"
-
-        yield sessionmaker(bind=test_engine)
-
-    finally:
-        test_engine.dispose()
-
-
-@pytest.fixture
-def test_payout(test_session_factory, monkeypatch):
-
-    monkeypatch.setattr(import_service, "SessionLocal", test_session_factory)
-
-    with test_session_factory.begin() as session:
-        merchant = Merchant(name="Test Store")
-        session.add(merchant)
-        session.flush()
-
-        payout = Payout(
-            merchant_id=merchant.id,
-            provider="stripe",
-            provider_payout_id="test_po_001",
-            currency="USD",
-        )
-
-        session.add(payout)
-        session.flush()
-
-        merchant_id = merchant.id
-        payout_id = payout.id
-
-    try:
-        yield payout_id
-
-    finally:
-        with test_session_factory.begin() as session:
-            session.execute(
-                delete(ReconciliationIssueRecord).where(
-                    ReconciliationIssueRecord.report_id.in_(
-                        select(ReconciliationReportRecord.id).where(
-                            ReconciliationReportRecord.payout_id == payout_id
-                        )
-                    )
-                )
-            )
-
-            session.execute(
-                delete(ReconciliationReportRecord).where(
-                    ReconciliationReportRecord.payout_id == payout_id
-                )
-            )
-
-            session.execute(
-                delete(TransactionEntry).where(
-                    TransactionEntry.import_id.in_(
-                        select(TransactionImport.id).where(
-                            TransactionImport.payout_id == payout_id
-                        )
-                    )
-                )
-            )
-
-            session.execute(
-                delete(TransactionImport).where(
-                    TransactionImport.payout_id == payout_id
-                )
-            )
-
-            session.execute(delete(Payout).where(Payout.id == payout_id))
-
-            session.execute(delete(Merchant).where(Merchant.id == merchant_id))
 
 
 def create_csv(tmp_path, rows):
@@ -304,11 +216,11 @@ def test_reconcile_imported_payout_success(tmp_path, test_payout, test_session_f
             actual_payout_cents=15520,
         )
 
-    assert report.books_net_cents == 15520
-    assert report.provider_net_cents == 15520
-    assert report.payout_difference_cents == 0
-    assert report.transaction_issues == []
-    assert report.status == "reconciled"
+    assert report.report.books_net_cents == 15520
+    assert report.report.provider_net_cents == 15520
+    assert report.report.payout_difference_cents == 0
+    assert report.report.transaction_issues == []
+    assert report.report.status == "reconciled"
 
 
 def test_reconcile_imported_payout_detects_fee_mismatch(
@@ -332,10 +244,10 @@ def test_reconcile_imported_payout_detects_fee_mismatch(
             actual_payout_cents=9650,
         )
 
-    assert report.payout_difference_cents == 0
-    assert len(report.transaction_issues) == 1
-    assert report.transaction_issues[0].reason == "fee_mismatch"
-    assert report.status == "unreconciled"
+    assert report.report.payout_difference_cents == 0
+    assert len(report.report.transaction_issues) == 1
+    assert report.report.transaction_issues[0].reason == "fee_mismatch"
+    assert report.report.status == "unreconciled"
 
 
 def test_reconcile_imported_payout_missing_provider_import(
@@ -375,7 +287,7 @@ def test_reconciliation_report_is_persisted(
             actual_payout_cents=9700,
         )
 
-        assert report.status == "reconciled"
+        assert report.report.status == "reconciled"
 
     with test_session_factory() as session:
         saved_report = session.scalar(
@@ -409,7 +321,7 @@ def test_reconciliation_issues_are_persisted(
             actual_payout_cents=9650,
         )
 
-        assert report.status == "unreconciled"
+        assert report.report.status == "unreconciled"
 
     with test_session_factory() as session:
         saved_report = session.scalar(

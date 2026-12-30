@@ -13,6 +13,15 @@ from app.domain.models import ReconciliationIssue, ReconciliationReport, Transac
 from app.domain.reconciliation import reconcile_payout
 
 
+@dataclass(frozen=True)
+class StoredReconciliationReport:
+    report_id: int
+    payout_id: int
+    books_import_id: int
+    provider_import_id: int
+    report: ReconciliationReport
+
+
 def _get_latest_completed_import(
     session: Session,
     *,
@@ -91,7 +100,7 @@ def reconcile_imported_payout(
     *,
     payout_id: int,
     actual_payout_cents: int,
-) -> ReconciliationReport:
+) -> StoredReconciliationReport:
 
     # 1. Find the latest completed imports
     books_import = _get_latest_completed_import(
@@ -161,17 +170,15 @@ def reconcile_imported_payout(
     session.add_all(issue_records)
     session.flush()
 
-    # 8. Return the original domain report
-    return report
+    # 8. Return the saved report with its database identifiers
 
-
-@dataclass(frozen=True)
-class StoredReconciliationReport:
-    report_id: int
-    payout_id: int
-    books_import_id: int
-    provider_import_id: int
-    report: ReconciliationReport
+    return StoredReconciliationReport(
+        report_id=report_record.id,
+        payout_id=report_record.payout_id,
+        books_import_id=report_record.books_import_id,
+        provider_import_id=report_record.provider_import_id,
+        report=report,
+    )
 
 
 def get_reconciliation_report(
